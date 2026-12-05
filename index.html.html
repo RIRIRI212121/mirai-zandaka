@@ -129,8 +129,9 @@
       <input id="balance" type="number" min="0" placeholder="例：100000">
       <div class="small" id="balanceDateLabel"></div>
 
-      <label>今月の目標予算（上限）</label>
+      <label id="budgetLabel">今月の目標予算（上限）</label>
       <input id="monthlyBudget" type="number" min="0" placeholder="例：50000">
+      <div class="small">月が変わると、その月の支出だけで自動的に再計算されます。予算を変更すると、その月以降はその金額が引き継がれます</div>
 
       <div style="margin-top:15px; border-top:1px solid #eee; padding-top:10px;">
         <div class="small">みらい残高（今日の実質残高）</div>
@@ -142,6 +143,7 @@
       <div style="margin-top:15px; border-top:1px solid #eee; padding-top:10px;">
         <div class="small">今月あと使える予算</div>
         <div class="metric" id="remainingBudget">¥0</div>
+        <div class="small" id="budgetDetail"></div>
       </div>
 
       <div class="tax-sim-box">
@@ -410,7 +412,7 @@
     if(storedSettings) settings=Object.assign(settings,storedSettings);
   }catch(e){}
 
-  var data={expenses:[],shifts:{},subs:[],presets:[],balance:0,balanceDate:'',monthlyBudget:50000};
+  var data={expenses:[],shifts:{},subs:[],presets:[],balance:0,balanceDate:'',monthlyBudget:50000,budgets:{}};
   try{
     var saved=JSON.parse(localStorage.getItem(masterKey));
     if(saved&&typeof saved==='object') data=Object.assign(data,saved);
@@ -419,6 +421,7 @@
     if(!Array.isArray(data.presets)) data.presets=[];
     if(!data.shifts||typeof data.shifts!=='object') data.shifts={};
     if(typeof data.balanceDate!=='string') data.balanceDate='';
+    if(!data.budgets||typeof data.budgets!=='object'||Array.isArray(data.budgets)) data.budgets={};
   }catch(e){}
 
   function save(){
@@ -442,7 +445,7 @@
   el('date').value=today();
   el('subCreatedDate').value=today();
   el('balance').value=data.balance||'';
-  el('monthlyBudget').value=data.monthlyBudget||'';
+  el('monthlyBudget').value=effectiveBudgetInfo(new Date().getFullYear(), new Date().getMonth()).amount||'';
   
   el('balance').addEventListener('change',function(){
     data.balance=Number(this.value)||0;
@@ -451,7 +454,9 @@
     renderAll();
   });
   el('monthlyBudget').addEventListener('change',function(){
-    data.monthlyBudget=Number(this.value)||0;
+    var nd = new Date();
+    if(!data.budgets || typeof data.budgets !== 'object' || Array.isArray(data.budgets)) data.budgets = {};
+    data.budgets[monthKeyOf(nd.getFullYear(), nd.getMonth())] = Number(this.value) || 0;
     save();
     renderAll();
   });
@@ -710,6 +715,25 @@
     return e.debitDate || cardDebitDateFor(e.date);
   }
 
+  function monthKeyOf(y, m) {
+    return y + '-' + String(m + 1).padStart(2, '0');
+  }
+
+  // その月の有効な予算を返す。月の明示設定 → 直近の過去月の設定を引き継ぎ → 標準予算（monthlyBudget）
+  function effectiveBudgetInfo(y, m) {
+    var key = monthKeyOf(y, m);
+    var budgets = (data.budgets && typeof data.budgets === 'object') ? data.budgets : {};
+    if(budgets[key] != null && budgets[key] !== '') {
+      return {amount: Number(budgets[key]) || 0, source: 'explicit', sourceKey: key};
+    }
+    var keys = Object.keys(budgets).filter(function(k){ return k < key && budgets[k] != null && budgets[k] !== ''; }).sort();
+    if(keys.length) {
+      var srcKey = keys[keys.length - 1];
+      return {amount: Number(budgets[srcKey]) || 0, source: 'inherited', sourceKey: srcKey};
+    }
+    return {amount: Number(data.monthlyBudget) || 0, source: 'default', sourceKey: ''};
+  }
+
   // みらい残高（今日の実質残高）の計算。仕様: BALANCE_SPEC（基準日アンカー方式）
   function computeBalance() {
     var todayStr = today();
@@ -811,7 +835,10 @@
 
     el('expenseTotal').textContent=yen(totalExpense);
     
-    var allCurrentExpenses = getCombinedExpenses(new Date().getFullYear(), new Date().getMonth());
+    var nowForTotals = new Date();
+    var curMonthKey = monthKeyOf(nowForTotals.getFullYear(), nowForTotals.getMonth());
+    var allCurrentExpenses = getCombinedExpenses(nowForTotals.getFullYear(), nowForTotals.getMonth())
+      .filter(function(e){ return e.isSub || (e.date && e.date.slice(0, 7) === curMonthKey); });
     var allExpOnly = allCurrentExpenses.filter(function(e){return e.type !== 'income'});
     var allTotExp = allExpOnly.reduce(function(a,e){return a+(Number(e.amount)||0)},0);
     var allIncOnly = allCurrentExpenses.filter(function(e){return e.type === 'income'});
@@ -839,7 +866,9 @@
     var bdLabel = el('balanceDateLabel');
     if(bdLabel) bdLabel.textContent = bal.anchorDate ? ('基準日：'+bal.anchorDate+'（残高を変更すると今日に更新されます）') : '基準日：未設定（残高を入力すると今日が基準日になります）';
 
-    var remain = (Number(data.monthlyBudget)||0) - allTotExp;
+    var nowForBudget = new Date();
+    var budgetInfo = effectiveBudgetInfo(nowForBudget.getFullYear(), nowForBudget.getMonth());
+    var remain = budgetInfo.amount - allTotExp;
     var remainEl = el('remainingBudget');
     remainEl.textContent = yen(remain);
     if(remain < 0) {
@@ -847,6 +876,16 @@
     } else {
       remainEl.classList.remove('budget-warning');
     }
+    var budgetDetailEl = el('budgetDetail');
+    if(budgetDetailEl) {
+      var srcText = budgetInfo.source === 'explicit' ? '今月の設定'
+        : (budgetInfo.source === 'inherited' ? (Number(budgetInfo.sourceKey.split('-')[1]) + '月の設定を引き継ぎ') : '標準予算');
+      budgetDetailEl.textContent = (nowForBudget.getMonth() + 1) + '月の予算 ' + yen(budgetInfo.amount) + '（' + srcText + '）− ' + (nowForBudget.getMonth() + 1) + '月の支出 ' + yen(allTotExp);
+    }
+    var budgetLabelEl = el('budgetLabel');
+    if(budgetLabelEl) budgetLabelEl.textContent = (nowForBudget.getMonth() + 1) + '月の目標予算（上限）';
+    var mbInput = el('monthlyBudget');
+    if(mbInput && document.activeElement !== mbInput) mbInput.value = budgetInfo.amount || '';
 
     var grouped={};
     expenseOnly.forEach(function(e){
@@ -1314,6 +1353,17 @@
     renderSubs();
     renderPresets();
   }
+
+  var lastSeenDate = today();
+  function checkDateRollover() {
+    var t = today();
+    if(t !== lastSeenDate) {
+      lastSeenDate = t;
+      renderAll();
+    }
+  }
+  setInterval(checkDateRollover, 60000);
+  document.addEventListener('visibilitychange', checkDateRollover);
 
   el('settingWage').value=settings.wage;
   el('settingWeekendWage').value=settings.weekendWage||1300;
