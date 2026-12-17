@@ -128,6 +128,13 @@
       <label>現在の口座実残高（円）</label>
       <input id="balance" type="number" min="0" placeholder="例：100000">
       <div class="small" id="balanceDateLabel"></div>
+      <label for="balanceDate">基準日（その残高を確認した日）</label>
+      <div class="row">
+        <input id="balanceDate" type="date" style="flex:1; min-width:0;">
+        <button type="button" class="secondary" id="setBalanceDate" style="padding:12px 16px; white-space:nowrap;">基準日を設定</button>
+      </div>
+      <div class="status" id="balanceDateStatus"></div>
+      <div class="small">基準日の翌日〜今日に口座へ反映された収支だけが加減算されます。残高を変更すると、ここで選んでいる日付が基準日になります（未来の日付は設定できません）</div>
 
       <label id="budgetLabel">今月の目標予算（上限）</label>
       <input id="monthlyBudget" type="number" min="0" placeholder="例：50000">
@@ -442,16 +449,41 @@
     return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
   }
 
+  // 基準日として使える日付か（実在する日付で、今日以前）
+  function validBalanceDate(str){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(str||'')) return false;
+    var p=String(str).split('-').map(Number);
+    var d=new Date(p[0], p[1]-1, p[2]);
+    if(d.getFullYear()!==p[0] || d.getMonth()!==p[1]-1 || d.getDate()!==p[2]) return false;
+    return str<=today();
+  }
+
   el('date').value=today();
   el('subCreatedDate').value=today();
   el('balance').value=data.balance||'';
+  el('balanceDate').max=today();
+  el('balanceDate').value=validBalanceDate(data.balanceDate) ? data.balanceDate : today();
   el('monthlyBudget').value=effectiveBudgetInfo(new Date().getFullYear(), new Date().getMonth()).amount||'';
-  
+
   el('balance').addEventListener('change',function(){
     data.balance=Number(this.value)||0;
-    data.balanceDate=today();
+    // 基準日の欄で選んでいる日付を、その残高を確認した日として記録する
+    data.balanceDate=validBalanceDate(el('balanceDate').value) ? el('balanceDate').value : today();
+    el('balanceDate').value=data.balanceDate;
+    el('balanceDateStatus').textContent='';
     save();
     renderAll();
+  });
+  el('setBalanceDate').addEventListener('click',function(){
+    var v=el('balanceDate').value;
+    if(!validBalanceDate(v)){
+      el('balanceDateStatus').textContent='基準日は今日以前の日付を選んでください。';
+      return;
+    }
+    data.balanceDate=v;
+    save();
+    renderAll();
+    el('balanceDateStatus').textContent='基準日を '+v+' に設定しました。';
   });
   el('monthlyBudget').addEventListener('change',function(){
     var nd = new Date();
@@ -851,7 +883,7 @@
     if(bal.anchorDate) {
       el('balanceDetail').textContent='基準残高（'+bal.anchorDate+' 時点）'+yen(bal.base)+' ＋ 反映済み収入・給与'+yen(bal.postedIncome + bal.postedSalary)+' − 反映済み支出'+yen(bal.postedExpense)+' ＝ 推定銀行残高'+yen(bal.estimatedBank)+' ／ 未引き落としクレカ −'+yen(bal.pendingCard);
     } else {
-      el('balanceDetail').textContent='基準日が未設定です。上の残高を入力し直すと、その日が基準日として記録されます（未引き落としクレカ '+yen(bal.pendingCard)+' は差し引いています）';
+      el('balanceDetail').textContent='基準日が未設定です。上の「基準日を設定」ボタンで設定してください（未引き落としクレカ '+yen(bal.pendingCard)+' は差し引いています）';
     }
     var extraParts = [];
     if(bal.nextUnpaid) {
@@ -864,7 +896,12 @@
     }
     el('balanceExtra').textContent=extraParts.join(' ／ ');
     var bdLabel = el('balanceDateLabel');
-    if(bdLabel) bdLabel.textContent = bal.anchorDate ? ('基準日：'+bal.anchorDate+'（残高を変更すると今日に更新されます）') : '基準日：未設定（残高を入力すると今日が基準日になります）';
+    if(bdLabel) bdLabel.textContent = bal.anchorDate ? ('基準日：'+bal.anchorDate+' 時点の残高') : '基準日：未設定';
+    var bdInput = el('balanceDate');
+    if(bdInput) {
+      bdInput.max = today();
+      if(document.activeElement !== bdInput && bal.anchorDate) bdInput.value = bal.anchorDate;
+    }
 
     var nowForBudget = new Date();
     var budgetInfo = effectiveBudgetInfo(nowForBudget.getFullYear(), nowForBudget.getMonth());
